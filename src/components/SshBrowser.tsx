@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Server, Folder, FolderGit2, ArrowUp, Home, Loader2, RefreshCw, CornerDownLeft, SlidersHorizontal } from "lucide-react";
 import { api, errorText } from "../lib/api";
 import type { DirListing, SshHost } from "../lib/types";
@@ -35,11 +35,16 @@ export function SshBrowser({
     api.sshHosts().then(setHosts).catch((e) => setErr(errorText(e)));
   }, []);
 
+  // Only the latest request may update the view: a slow answer from the host
+  // picked before (or an earlier folder) must not replace what was asked last.
+  const seq = useRef(0);
   const go = async (h: string, path: string | null) => {
+    const mine = ++seq.current;
     setBusy(true);
     setErr(null);
     try {
       const l = await api.sshListDir(h, path);
+      if (mine !== seq.current) return;
       setListing(l);
       setTyped(l.path);
       try {
@@ -49,14 +54,17 @@ export function SshBrowser({
         /* ignore */
       }
     } catch (e) {
-      setErr(errorText(e));
+      if (mine === seq.current) setErr(errorText(e));
     } finally {
-      setBusy(false);
+      if (mine === seq.current) setBusy(false);
     }
   };
 
   useEffect(() => {
     if (!host) return;
+    // the previous host's folders must not stay on screen under this host's name
+    setListing(null);
+    setTyped("");
     let last: string | null = null;
     try {
       last = localStorage.getItem(`mobyd.sshPath.${host}`);
@@ -120,6 +128,11 @@ export function SshBrowser({
               </div>
             )}
             <div className="ssh-list">
+              {busy && !listing && !err && (
+                <p className="muted pad">
+                  <Loader2 size={14} className="spin" /> {t("불러오는 중…")}
+                </p>
+              )}
               {listing?.entries.map((e) => (
                 <div
                   key={e.name}
