@@ -931,6 +931,59 @@ pub fn ssh_set_host_prefs_impl(
     Ok(s.ssh_hosts.clone())
 }
 
+type CustomHosts = Vec<crate::git::remote::CustomHost>;
+
+#[tauri::command]
+pub fn ssh_custom_hosts(state: State<'_, AppState>) -> AppResult<CustomHosts> {
+    ssh_custom_hosts_impl(&state)
+}
+
+pub fn ssh_custom_hosts_impl(state: &AppState) -> AppResult<CustomHosts> {
+    Ok(state.settings.lock().unwrap().ssh_custom_hosts.clone())
+}
+
+/// Add (`is_new`) or update a host kept in MobyD. Its name cannot change later,
+/// since repositories opened on it are remembered as `ssh://<name>/…`.
+#[tauri::command]
+pub fn ssh_save_custom_host(state: State<'_, AppState>, host: crate::git::remote::CustomHost, is_new: bool) -> AppResult<CustomHosts> {
+    ssh_save_custom_host_impl(&state, host, is_new)
+}
+
+pub fn ssh_save_custom_host_impl(state: &AppState, host: crate::git::remote::CustomHost, is_new: bool) -> AppResult<CustomHosts> {
+    let host = crate::git::remote::validate_custom_host(host)?;
+    let config_has = || crate::git::remote::config_hosts().iter().any(|h| h.alias == host.alias || h.other_aliases.contains(&host.alias));
+    let mut s = state.settings.lock().unwrap();
+    let at = s.ssh_custom_hosts.iter().position(|h| h.alias == host.alias);
+    match (is_new, at) {
+        (true, Some(_)) => return Err(AppError::invalid(crate::tr!("같은 이름의 호스트가 이미 있습니다.", "A host with this name already exists."))),
+        (true, None) if config_has() => {
+            return Err(AppError::invalid(crate::tr!("~/.ssh/config에 같은 이름의 호스트가 있습니다.", "~/.ssh/config already has a host with this name.")))
+        }
+        (true, None) => s.ssh_custom_hosts.push(host),
+        (false, Some(i)) => s.ssh_custom_hosts[i] = host,
+        (false, None) => return Err(AppError::invalid(crate::tr!("호스트를 찾지 못했습니다.", "Host not found."))),
+    }
+    crate::git::remote::set_custom_hosts(s.ssh_custom_hosts.clone());
+    state.save(&s)?;
+    Ok(s.ssh_custom_hosts.clone())
+}
+
+/// Remove a host kept in MobyD, with its MobyD-only settings.
+#[tauri::command]
+pub fn ssh_remove_custom_host(state: State<'_, AppState>, alias: String) -> AppResult<CustomHosts> {
+    ssh_remove_custom_host_impl(&state, alias)
+}
+
+pub fn ssh_remove_custom_host_impl(state: &AppState, alias: String) -> AppResult<CustomHosts> {
+    let mut s = state.settings.lock().unwrap();
+    s.ssh_custom_hosts.retain(|h| h.alias != alias);
+    s.ssh_hosts.remove(&alias);
+    crate::git::remote::set_custom_hosts(s.ssh_custom_hosts.clone());
+    crate::git::remote::set_host_prefs(s.ssh_hosts.clone());
+    state.save(&s)?;
+    Ok(s.ssh_custom_hosts.clone())
+}
+
 #[tauri::command]
 pub async fn ssh_tailscale_peers() -> AppResult<Vec<crate::git::remote::TailscalePeer>> {
     blocking(|| Ok(crate::git::remote::tailscale_peers())).await

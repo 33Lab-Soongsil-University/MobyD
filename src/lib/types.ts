@@ -166,6 +166,18 @@ export interface SshHost {
   user: string | null;
   port: string | null;
   otherAliases: string[];
+  /** Added in MobyD rather than read from ~/.ssh/config. */
+  custom: boolean;
+}
+
+/** An SSH host added in MobyD (kept in MobyD's settings; ~/.ssh/config is not edited). */
+export interface CustomHost {
+  alias: string;
+  hostname: string;
+  user: string | null;
+  port: number | null;
+  /** Private key on this Mac; null = ssh-agent and the default keys. */
+  identityFile: string | null;
 }
 
 export interface DirListing {

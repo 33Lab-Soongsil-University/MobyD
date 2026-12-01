@@ -29,6 +29,9 @@
   원래 표준 입력이 있으면 스크립트 안에 base64로 넣어 파이프로 넘긴다. cmd.exe 8191자·CreateProcess 32767자 제한을 피한다.
 - 호스트별 MobyD 전용 설정(`settings.json`의 `sshHosts`): 실행 방식과 접속 주소. 주소는 `ssh -o HostName=<주소>`로만 적용되어
   `~/.ssh/config`를 고치지 않고 사용자·키·포트·ProxyJump는 그대로 쓴다. Tailscale 기기 목록은 `tailscale status --json`에서 읽는다.
+- MobyD에서 추가한 호스트(`settings.json`의 `sshCustomHosts`): 별칭·주소·사용자·포트·키 파일을 매 호출마다
+  `-o HostName= -o User= -o Port= -o IdentityFile= -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`로 넘긴다(`ssh -G`, 터미널 열기 포함).
+  config의 `Host *` 기본값은 그대로 적용되고, 같은 별칭이 config에 생기면 명령줄 옵션이 우선한다. 접속 주소 설정(`sshHosts`의 주소)은 이 옵션보다 앞에 붙어 우선한다.
 - 자동 Tailscale 우회: 주소를 따로 지정하지 않은 호스트의 설정 주소(예: 사무실 LAN 주소 `192.168.1.9`)가 지금 네트워크에서 응답하지 않고, 호스트 별칭이나 HostName과 이름이 같은 Tailscale 기기가 하나 온라인이면 그 Tailscale 주소로 접속한다. 세션에서 처음 접속할 때 1.5초 TCP 확인으로 고르고, 접속이 끊기면 다시 고른다. 호스트 키는 원래 이름(또는 설정의 HostKeyAlias)으로 확인하므로 이미 신뢰한 기기에만 붙는다. ProxyJump/ProxyCommand 호스트는 건드리지 않는다.
 - 테스트: 가짜 `ssh`(`integration_tests.rs`)가 POSIX·cmd(따옴표 제거, 8191자 제한)·PowerShell(CRLF, 32767자 제한)·오판정 셸을 흉내 내고,
   각 셸에서 스냅샷·스테이징·커밋·Undo/Redo·리베이스·blame·폴더 목록과 큰 스크립트(파일 300개 스테이징, 40KB 스크립트 + 표준 입력)를 확인한다.

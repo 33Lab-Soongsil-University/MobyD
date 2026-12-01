@@ -58,6 +58,9 @@ fn dispatch(state: &AppState, cmd: &str, x: &Value) -> AppResult<Value> {
         "ssh_host_prefs" => v(c::ssh_host_prefs_impl(state)),
         "ssh_set_host_prefs" => v(c::ssh_set_host_prefs_impl(state, a(x, "host")?, a(x, "prefs")?)),
         "ssh_tailscale_peers" => v(b(c::ssh_tailscale_peers())),
+        "ssh_custom_hosts" => v(c::ssh_custom_hosts_impl(state)),
+        "ssh_save_custom_host" => v(c::ssh_save_custom_host_impl(state, a(x, "host")?, a(x, "isNew")?)),
+        "ssh_remove_custom_host" => v(c::ssh_remove_custom_host_impl(state, a(x, "alias")?)),
         "set_locale" => {
             c::set_locale(a(x, "lang")?);
             Ok(Value::Null)

@@ -3767,3 +3767,44 @@ select:focus-visible {
 .stage-head .hint {
   margin-left: auto;
 }
+
+/* ---------- SSH hosts added in MobyD ---------- */
+.pane-head > .btn {
+  margin-left: auto;
+  font-weight: 500;
+}
+.ssh-host-prefs.new-host {
+  margin: 0 0 4px;
+  border-top: 1px solid var(--border);
+  border-radius: 9px;
+}
+/* the host's address form and its MobyD settings read as one panel */
+.ssh-host-prefs:has(+ .ssh-host-prefs) {
+  border-radius: 0;
+}
+.ssh-host-prefs + .ssh-host-prefs {
+  margin-top: 0;
+  border-top: 1px dashed var(--border);
+}
+.host-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 12px;
+}
+.host-grid input {
+  min-width: 0;
+}
+.host-grid .input-row select {
+  flex: 0 0 auto;
+  max-width: 120px;
+}
+.ssh-host-prefs .dialog-actions .push-left {
+  margin-right: auto;
+}
+input.invalid {
+  border-color: var(--red);
+}
+/* questions asked from inside another modal (preferences) must sit above it */
+.overlay.dialog-layer {
+  z-index: 55;
+}

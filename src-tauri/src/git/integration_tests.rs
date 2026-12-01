@@ -401,6 +401,7 @@ fn fake_ssh() -> &'static Path {
         std::fs::write(
             &script,
             r#"#!/bin/bash
+all=("$@")
 for a in "$@"; do [ "$a" = -G ] && exit 0; done
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 shift; host="$1"; cmd="$2"
@@ -467,6 +468,8 @@ case "$host" in
     log="${TMPDIR:-/tmp}/mobyd-$host.log"
     echo S >>"$log"; sleep 0.3; /bin/sh -c "$cmd"; rc=$?; echo E >>"$log"; exit $rc ;;
   # unreachable, after a wait
+  # records the arguments it was started with
+  fakeargs-*) printf '%s\n' "${all[@]}" >"${TMPDIR:-/tmp}/mobyd-$host.args"; exec /bin/sh -c "$cmd" ;;
   fakedown-*)
     echo x >>"${TMPDIR:-/tmp}/mobyd-$host.log"; sleep 0.4
     echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255 ;;
@@ -483,6 +486,29 @@ esac
         std::env::set_var("MOBYD_SSH", &script);
         script
     })
+}
+
+#[test]
+fn mobyd_hosts_reach_ssh_as_options() {
+    fake_ssh();
+    let alias = format!("fakeargs-{}", std::process::id());
+    let args_file = std::env::temp_dir().join(format!("mobyd-{alias}.args"));
+    super::remote::set_custom_hosts(vec![super::remote::CustomHost {
+        alias: alias.clone(),
+        hostname: "10.1.2.3".into(),
+        user: Some("me".into()),
+        port: Some(2200),
+        identity_file: None,
+    }]);
+    let out = super::remote::run_ssh(&alias, "echo hi", None).unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    let args = std::fs::read_to_string(&args_file).unwrap();
+    for want in ["HostName=10.1.2.3", "User=me", "Port=2200", "StrictHostKeyChecking=accept-new"] {
+        assert!(args.lines().any(|l| l == want), "{want} missing from {args}");
+    }
+    assert!(super::remote::hosts().iter().any(|h| h.alias == alias && h.custom));
+    super::remote::set_custom_hosts(vec![]);
+    std::fs::remove_file(args_file).ok();
 }
 
 fn remote_on(host: &str, local: &Path) -> PathBuf {

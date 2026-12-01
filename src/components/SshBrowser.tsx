@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Server, Folder, FolderGit2, ArrowUp, Home, Loader2, RefreshCw, CornerDownLeft, SlidersHorizontal } from "lucide-react";
+import { Server, Folder, FolderGit2, ArrowUp, Home, Loader2, RefreshCw, CornerDownLeft, SlidersHorizontal, Plus } from "lucide-react";
 import { api, errorText } from "../lib/api";
 import type { DirListing, SshHost } from "../lib/types";
 import { openPrefs } from "../store";
@@ -80,7 +80,14 @@ export function SshBrowser({
     <div className="ssh-browser">
       <aside className="ssh-hosts">
         <div className="pane-label">{t("SSH 호스트")}</div>
-        {hosts.length === 0 && <p className="sb-empty">{t("~/.ssh/config에 호스트가 없습니다.")}</p>}
+        {hosts.length === 0 && (
+          <div className="sb-empty">
+            <p>{t("등록된 호스트가 없습니다.")}</p>
+            <button className="btn sm" onClick={() => openPrefs("ssh")}>
+              <Plus size={12} /> {t("호스트 추가")}
+            </button>
+          </div>
+        )}
         {hosts.map((h) => (
           <button key={h.alias} className={"ssh-host" + (host === h.alias ? " on" : "")} onClick={() => setHost(h.alias)} title={`${h.user ?? ""}@${h.hostname ?? h.alias}`}>
             <Server size={14} />

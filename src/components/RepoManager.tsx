@@ -88,7 +88,7 @@ function OpenPane() {
           <FolderOpen size={22} />
           <strong>{t("이 컴퓨터에서 열기")}</strong>
         </button>
-        <button className={"choice" + (ssh ? " on" : "")} onClick={() => setSsh(!ssh)} title={t("~/.ssh/config의 호스트에서 폴더를 골라 로컬처럼 사용")}>
+        <button className={"choice" + (ssh ? " on" : "")} onClick={() => setSsh(!ssh)} title={t("SSH로 접속하는 PC에서 폴더를 골라 로컬처럼 사용")}>
           <Server size={22} />
           <strong>{t("SSH로 연결된 PC에서 열기")}</strong>
         </button>

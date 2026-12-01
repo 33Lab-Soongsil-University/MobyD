@@ -29,6 +29,8 @@ pub struct Settings {
     pub prefs: serde_json::Value,
     /// MobyD-only SSH host settings (shell strategy, address override).
     pub ssh_hosts: std::collections::HashMap<String, crate::git::remote::HostPrefs>,
+    /// SSH hosts added in MobyD (~/.ssh/config is not edited).
+    pub ssh_custom_hosts: Vec<crate::git::remote::CustomHost>,
     /// OAuth app client IDs for servers other than github.com (host → client ID).
     pub oauth_client_ids: std::collections::HashMap<String, String>,
 }

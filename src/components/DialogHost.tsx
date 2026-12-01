@@ -53,7 +53,7 @@ export function DialogHost() {
   let focusAssigned = false;
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && cancel()}>
+    <div className="overlay dialog-layer" onMouseDown={(e) => e.target === e.currentTarget && cancel()}>
       <form
         className={"dialog" + (dialog.wide ? " wide" : "")}
         onSubmit={(e) => {

@@ -267,14 +267,20 @@ pub fn parse_resolved(text: &str) -> ResolvedHost {
     }
 }
 
-fn resolved(host: &str) -> ResolvedHost {
+fn resolved_cache() -> &'static Mutex<HashMap<String, ResolvedHost>> {
     static CACHE: OnceLock<Mutex<HashMap<String, ResolvedHost>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
+    CACHE.get_or_init(Default::default)
+}
+
+fn resolved(host: &str) -> ResolvedHost {
+    let cache = resolved_cache();
     if let Some(v) = cache.lock().unwrap().get(host) {
         return v.clone();
     }
     let v = Command::new(ssh_program())
-        .args(["-G", "--", host])
+        .arg("-G")
+        .args(custom_for(host).map(|c| custom_args(&c)).unwrap_or_default())
+        .args(["--", host])
         .stdin(Stdio::null())
         .output()
         .map(|o| parse_resolved(&String::from_utf8_lossy(&o.stdout)))
@@ -400,6 +406,9 @@ fn ssh_base(host: &str) -> Command {
         if let Some(alias) = host_key_alias_for_override(&r, addr) {
             cmd.arg("-o").arg(format!("HostKeyAlias={alias}"));
         }
+    }
+    if let Some(c) = custom_for(host) {
+        cmd.args(custom_args(&c));
     }
     if !r.multiplexes {
         if let Some(dir) = control_dir() {
@@ -923,6 +932,8 @@ pub struct SshHost {
     pub user: Option<String>,
     pub port: Option<String>,
     pub other_aliases: Vec<String>,
+    /// Added in MobyD rather than read from ~/.ssh/config.
+    pub custom: bool,
 }
 
 /// Host aliases from an ssh config (Include files are followed, wildcards skipped).
@@ -949,6 +960,7 @@ pub fn parse_ssh_config(text: &str, base: &Path, depth: u8, out: &mut Vec<SshHos
                             user: None,
                             port: None,
                             other_aliases: rest.iter().map(|s| s.to_string()).collect(),
+                            custom: false,
                         });
                         current.push(out.len() - 1);
                     }
@@ -1012,13 +1024,120 @@ fn expand_glob(p: &Path) -> Vec<PathBuf> {
     files
 }
 
-pub fn hosts() -> Vec<SshHost> {
+/// Hosts from ~/.ssh/config only.
+pub fn config_hosts() -> Vec<SshHost> {
     let base = dirs_home().join(".ssh");
     let mut out = Vec::new();
     if let Ok(text) = std::fs::read_to_string(base.join("config")) {
         parse_ssh_config(&text, &base, 0, &mut out);
     }
     out
+}
+
+/// Hosts from ~/.ssh/config followed by the ones added in MobyD.
+pub fn hosts() -> Vec<SshHost> {
+    let custom = custom_hosts().lock().unwrap().clone();
+    // a MobyD host's options override the config's, so it replaces an entry with the same name
+    let mut out: Vec<SshHost> = config_hosts().into_iter().filter(|h| !custom.iter().any(|c| c.alias == h.alias)).collect();
+    out.extend(custom.into_iter().map(|c| SshHost {
+        alias: c.alias,
+        hostname: Some(c.hostname),
+        user: c.user,
+        port: c.port.map(|p| p.to_string()),
+        other_aliases: vec![],
+        custom: true,
+    }));
+    out
+}
+
+// ----- Hosts added in MobyD -------------------------------------------------
+//
+// The user's ~/.ssh/config is never edited. A host added in MobyD is kept in
+// MobyD's settings and handed to ssh as `-o` options on every call, so the
+// config's `Host *` defaults (agent, keys) still apply underneath.
+
+/// A host added in MobyD.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomHost {
+    pub alias: String,
+    pub hostname: String,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    /// Private key path on this Mac (`~` allowed). None: ssh-agent and the default keys.
+    pub identity_file: Option<String>,
+}
+
+fn custom_hosts() -> &'static Mutex<Vec<CustomHost>> {
+    static HOSTS: OnceLock<Mutex<Vec<CustomHost>>> = OnceLock::new();
+    HOSTS.get_or_init(Default::default)
+}
+
+fn custom_for(host: &str) -> Option<CustomHost> {
+    custom_hosts().lock().unwrap().iter().find(|c| c.alias == host).cloned()
+}
+
+/// Install the MobyD hosts; hosts that changed are resolved and probed again on next use.
+pub fn set_custom_hosts(list: Vec<CustomHost>) {
+    let mut current = custom_hosts().lock().unwrap();
+    let changed: Vec<String> = current
+        .iter()
+        .chain(list.iter())
+        .filter(|h| current.iter().find(|c| c.alias == h.alias) != list.iter().find(|c| c.alias == h.alias))
+        .map(|h| h.alias.clone())
+        .collect();
+    for alias in changed {
+        resolved_cache().lock().unwrap().remove(&alias);
+        shell_cache().lock().unwrap().remove(&alias);
+        ts_route().lock().unwrap().remove(&alias);
+    }
+    *current = list;
+}
+
+/// The `-o` options that define a MobyD host for ssh.
+pub fn custom_args(h: &CustomHost) -> Vec<String> {
+    let mut opts = vec![format!("HostName={}", h.hostname)];
+    if let Some(u) = &h.user {
+        opts.push(format!("User={u}"));
+    }
+    if let Some(p) = h.port {
+        opts.push(format!("Port={p}"));
+    }
+    if let Some(k) = &h.identity_file {
+        opts.push(if k.contains(char::is_whitespace) { format!("IdentityFile=\"{k}\"") } else { format!("IdentityFile={k}") });
+        // offer only this key, so an agent full of other keys cannot exhaust the server's tries
+        opts.push("IdentitiesOnly=yes".into());
+    }
+    // There is no terminal to ask "trust this host?" on the first connection: the key
+    // is recorded in ~/.ssh/known_hosts then, and a changed key is still refused.
+    opts.push("StrictHostKeyChecking=accept-new".into());
+    opts.into_iter().flat_map(|o| ["-o".to_string(), o]).collect()
+}
+
+/// Check and normalise a host typed into the add/edit form.
+pub fn validate_custom_host(mut h: CustomHost) -> AppResult<CustomHost> {
+    let bad = |ko: &'static str, en: &'static str| Err(AppError::invalid(if crate::i18n::english() { en } else { ko }));
+    h.alias = h.alias.trim().to_string();
+    h.hostname = h.hostname.trim().to_string();
+    let word = |s: &str, extra: &str| !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
+    if !word(&h.alias, "._-") {
+        return bad("이름에는 영문·숫자·. _ -만 쓸 수 있습니다.", "The name may only contain letters, digits, . _ and -.");
+    }
+    if !word(&h.hostname, ".-_:[]%") {
+        return bad("주소가 올바르지 않습니다.", "Invalid address.");
+    }
+    h.user = h.user.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    if h.user.as_deref().is_some_and(|u| !word(u, "._-@\\$")) {
+        return bad("사용자 이름이 올바르지 않습니다.", "Invalid user name.");
+    }
+    if h.port == Some(0) {
+        return bad("포트가 올바르지 않습니다.", "Invalid port.");
+    }
+    h.identity_file = h.identity_file.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    if h.identity_file.as_deref().is_some_and(|k| k.starts_with('-') || k.contains(['"', '\n', '\r'])) {
+        return bad("키 파일 경로가 올바르지 않습니다.", "Invalid key file path.");
+    }
+    Ok(h)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1181,12 +1300,56 @@ pub fn terminal_command(host: &str, path: &str) -> String {
             format!("-o HostName={} {alias}", sh_quote(&a))
         })
         .unwrap_or_default();
-    format!("ssh -t {addr}{} {}", sh_quote(host), sh_quote(&inner))
+    let custom: String = custom_for(host).map(|c| custom_args(&c).iter().map(|a| sh_quote(a) + " ").collect()).unwrap_or_default();
+    format!("ssh -t {addr}{custom}{} {}", sh_quote(host), sh_quote(&inner))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobyd_hosts_become_ssh_options() {
+        let h = CustomHost {
+            alias: "lab".into(),
+            hostname: "10.0.0.5".into(),
+            user: Some("me".into()),
+            port: Some(2222),
+            identity_file: Some("~/My Keys/id_ed25519".into()),
+        };
+        let args = custom_args(&h);
+        let opts: Vec<&str> = args.iter().skip(1).step_by(2).map(String::as_str).collect();
+        assert!(args.iter().step_by(2).all(|a| a == "-o"));
+        assert_eq!(
+            opts,
+            [
+                "HostName=10.0.0.5",
+                "User=me",
+                "Port=2222",
+                "IdentityFile=\"~/My Keys/id_ed25519\"",
+                "IdentitiesOnly=yes",
+                "StrictHostKeyChecking=accept-new"
+            ]
+        );
+        let bare = custom_args(&CustomHost { alias: "x".into(), hostname: "x.local".into(), ..Default::default() });
+        assert_eq!(bare, ["-o", "HostName=x.local", "-o", "StrictHostKeyChecking=accept-new"]);
+    }
+
+    #[test]
+    fn validates_mobyd_hosts() {
+        let ok = |alias: &str, hostname: &str| CustomHost { alias: alias.into(), hostname: hostname.into(), ..Default::default() };
+        let h = validate_custom_host(CustomHost { user: Some("  ".into()), identity_file: Some("".into()), ..ok(" lab-1 ", " pc.tail1.ts.net ") }).unwrap();
+        assert_eq!((h.alias.as_str(), h.hostname.as_str(), h.user, h.identity_file), ("lab-1", "pc.tail1.ts.net", None, None));
+        assert!(validate_custom_host(ok("fe80", "[fe80::1%en0]")).is_ok());
+        assert!(validate_custom_host(CustomHost { user: Some("DOMAIN\\me".into()), ..ok("w", "w") }).is_ok());
+        for bad in [ok("", "h"), ok("-oProxyCommand=x", "h"), ok("a b", "h"), ok("a", "-oProxyCommand=x"), ok("a", "h h")] {
+            assert!(validate_custom_host(bad).is_err());
+        }
+        assert!(validate_custom_host(CustomHost { user: Some("a b".into()), ..ok("a", "h") }).is_err());
+        assert!(validate_custom_host(CustomHost { port: Some(0), ..ok("a", "h") }).is_err());
+        assert!(validate_custom_host(CustomHost { identity_file: Some("-x".into()), ..ok("a", "h") }).is_err());
+        assert!(validate_custom_host(CustomHost { identity_file: Some("a\"b".into()), ..ok("a", "h") }).is_err());
+    }
 
     #[test]
     fn parses_ssh_uris() {

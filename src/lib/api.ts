@@ -13,6 +13,7 @@ import type {
   RegisteredKey,
   SshKey,
   SshHost,
+  CustomHost,
   TailscalePeer,
   Blame,
   ForgeRepo,
@@ -89,6 +90,9 @@ export const api = {
   sshListDir: (host: string, path: string | null) => invoke<DirListing>("ssh_list_dir", { host, path }),
   sshHostPrefs: () => invoke<Record<string, HostPrefs>>("ssh_host_prefs"),
   sshSetHostPrefs: (host: string, prefs: HostPrefs) => invoke<Record<string, HostPrefs>>("ssh_set_host_prefs", { host, prefs }),
+  sshCustomHosts: () => invoke<CustomHost[]>("ssh_custom_hosts"),
+  sshSaveCustomHost: (host: CustomHost, isNew: boolean) => invoke<CustomHost[]>("ssh_save_custom_host", { host, isNew }),
+  sshRemoveCustomHost: (alias: string) => invoke<CustomHost[]>("ssh_remove_custom_host", { alias }),
   sshTailscalePeers: () => invoke<TailscalePeer[]>("ssh_tailscale_peers"),
   merge: (repo: string, rev: string, mode: string, message: string | null = null) =>
     invoke<OpOutcome>("merge_ref", { repo, rev, mode, message }),

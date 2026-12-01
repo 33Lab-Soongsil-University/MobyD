@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { ZoomIn, ZoomOut, X, Settings2, Palette, PlugZap, Server, Monitor, Moon, Sun, FolderSearch, Loader2, CheckCircle2, XCircle, SlidersHorizontal, AlertTriangle, KeyRound, ChevronDown } from "lucide-react";
+import { ZoomIn, ZoomOut, X, Settings2, Palette, PlugZap, Server, Monitor, Moon, Sun, FolderSearch, Loader2, CheckCircle2, XCircle, SlidersHorizontal, AlertTriangle, KeyRound, ChevronDown, Plus, Trash2 } from "lucide-react";
 import { api, errorText } from "../../lib/api";
 import { SshKeyList } from "../SshKeys";
 import { Hint } from "../Hint";
-import type { AppInfo, HostPrefs, ShellPref, SshHost, TailscalePeer } from "../../lib/types";
+import type { AppInfo, CustomHost, HostPrefs, ShellPref, SshHost, SshKey, TailscalePeer } from "../../lib/types";
 import { applyTheme, getThemePref, type ThemePref } from "../../lib/theme";
 import { getCloneDir, pickDirectory, setCloneDir } from "../../lib/actions";
-import { useUi, type PrefsTab } from "../../store";
+import { confirmAction, useUi, type PrefsTab } from "../../store";
 import { IntegrationsPanel } from "./IntegrationsPanel";
 import { LANG_NAMES, getLangPref, setLangPref, t, type LangPref } from "../../lib/i18n";
 import { canUpdate, checkForUpdate, useUpdate } from "../../lib/updater";
@@ -229,6 +229,7 @@ function HostSettings({
           ))}
         </div>
       </div>
+      {!host.custom && (
       <label className="field">
         <span>
           {t("MobyD 전용 주소")}{" "}
@@ -263,6 +264,7 @@ function HostSettings({
           )}
         </div>
       </label>
+      )}
       <div className="field">
         <label className="check">
           <input type="checkbox" checked={shareTokens} onChange={(e) => setShareTokens(e.target.checked)} />{" "}
@@ -291,16 +293,162 @@ function HostSettings({
   );
 }
 
+/** `/Users/me/.ssh/id_ed25519.pub` → `~/.ssh/id_ed25519` (ssh expands `~` itself). */
+function privateKeyPath(pub: string): string {
+  return pub.replace(/\.pub$/, "").replace(/^\/(Users|home)\/[^/]+\//, "~/");
+}
+
+/** Add a host to MobyD, or edit one added before (its name stays: repositories on it are remembered by name). */
+function CustomHostForm({
+  initial,
+  peers,
+  onSave,
+  onCancel,
+  onRemove,
+}: {
+  initial: CustomHost | null;
+  peers: TailscalePeer[];
+  onSave: (h: CustomHost) => Promise<void>;
+  onCancel?: () => void;
+  onRemove?: () => void;
+}) {
+  const [alias, setAlias] = useState(initial?.alias ?? "");
+  const [hostname, setHostname] = useState(initial?.hostname ?? "");
+  const [user, setUser] = useState(initial?.user ?? "");
+  const [port, setPort] = useState(initial?.port?.toString() ?? "");
+  const [key, setKey] = useState(initial?.identityFile ?? "");
+  const [keys, setKeys] = useState<SshKey[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    api.sshKeys(null).then(setKeys).catch(() => {});
+  }, []);
+  const portNum = port.trim() ? Number(port.trim()) : null;
+  const portBad = portNum !== null && !(Number.isInteger(portNum) && portNum > 0 && portNum < 65536);
+  const next: CustomHost = {
+    alias: alias.trim(),
+    hostname: hostname.trim(),
+    user: user.trim() || null,
+    port: portBad ? null : portNum,
+    identityFile: key.trim() || null,
+  };
+  const dirty = !initial || (Object.keys(next) as (keyof CustomHost)[]).some((k) => next[k] !== (initial[k] ?? null));
+  const ready = next.alias !== "" && next.hostname !== "" && !portBad && dirty;
+  const save = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await onSave(next);
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className={"ssh-host-prefs" + (initial ? "" : " new-host")}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready && !busy) save();
+      }}
+    >
+      {!initial && <strong>{t("새 SSH 호스트")}</strong>}
+      <div className="host-grid">
+        <label className="field">
+          <span>
+            {t("이름")} <Hint text={t("MobyD에서 이 PC를 부르는 이름입니다. 저장한 뒤에는 바꿀 수 없습니다.")} />
+          </span>
+          <input value={alias} onChange={(e) => setAlias(e.target.value)} disabled={!!initial} placeholder="lab-pc" spellCheck={false} autoFocus={!initial} />
+        </label>
+        <label className="field">
+          <span>
+            {t("주소")} <Hint text={t("처음 연결할 때 호스트 키를 ~/.ssh/known_hosts에 등록합니다. 그 뒤로 키가 바뀌면 연결을 거부합니다.")} />
+          </span>
+          <div className="input-row">
+            <input className="mono" value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="192.168.0.10" spellCheck={false} />
+            {peers.length > 0 && (
+              <select
+                value=""
+                title={t("Tailscale 기기에서 고르기")}
+                onChange={(e) => {
+                  const p = peers.find((x) => x.address === e.target.value);
+                  if (!p) return;
+                  setHostname(p.dns ?? p.address);
+                  if (!initial && !alias.trim()) setAlias(p.name);
+                }}
+              >
+                <option value="">{t("Tailscale 기기…")}</option>
+                {peers.map((p) => (
+                  <option key={p.address} value={p.address}>
+                    {p.name} · {p.address}
+                    {p.online ? "" : t(" (오프라인)")}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </label>
+        <label className="field">
+          <span>{t("사용자")}</span>
+          <input value={user} onChange={(e) => setUser(e.target.value)} placeholder={t("비우면 이 Mac의 사용자")} spellCheck={false} />
+        </label>
+        <label className="field">
+          <span>{t("포트")}</span>
+          <input className={"mono" + (portBad ? " invalid" : "")} value={port} onChange={(e) => setPort(e.target.value)} placeholder="22" inputMode="numeric" />
+        </label>
+      </div>
+      <label className="field">
+        <span>
+          {t("키 파일")} <Hint text={t("비워 두면 ssh-agent와 기본 키를 씁니다. 비밀번호 인증은 지원하지 않습니다.")} />
+        </span>
+        <div className="input-row">
+          <input className="mono" value={key} onChange={(e) => setKey(e.target.value)} placeholder="~/.ssh/id_ed25519" spellCheck={false} />
+          {keys.length > 0 && (
+            <select value="" title={t("이 Mac의 키에서 고르기")} onChange={(e) => e.target.value && setKey(e.target.value)}>
+              <option value="">{t("이 Mac의 키…")}</option>
+              {keys.map((k) => (
+                <option key={k.path} value={privateKeyPath(k.path)}>
+                  {privateKeyPath(k.path)} · {k.kind}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </label>
+      {err && <ErrorBox text={err} />}
+      <div className="dialog-actions">
+        {onRemove && (
+          <button type="button" className="btn danger push-left" onClick={onRemove} disabled={busy}>
+            <Trash2 size={12} /> {t("호스트 삭제")}
+          </button>
+        )}
+        {onCancel && (
+          <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+            {t("취소")}
+          </button>
+        )}
+        <button type="submit" className="btn primary" disabled={busy || !ready}>
+          {busy ? <Loader2 size={12} className="spin" /> : null} {initial ? t("접속 정보 저장") : t("추가하고 연결 확인")}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function SshPane() {
   const [hosts, setHosts] = useState<SshHost[]>([]);
   const [prefs, setPrefs] = useState<Record<string, HostPrefs>>({});
   const [peers, setPeers] = useState<TailscalePeer[]>([]);
   const [open, setOpen] = useState<string | null>(null);
+  const [custom, setCustom] = useState<CustomHost[]>([]);
+  const [adding, setAdding] = useState(false);
   const [probe, setProbe] = useState<Record<string, { state: "busy" | "ok" | "err"; text: string }>>({});
   useEffect(() => {
     api.sshHosts().then(setHosts).catch(() => {});
     api.sshHostPrefs().then(setPrefs).catch(() => {});
     api.sshTailscalePeers().then(setPeers).catch(() => {});
+    api.sshCustomHosts().then(setCustom).catch(() => {});
   }, []);
   const test = async (alias: string) => {
     setProbe((p) => ({ ...p, [alias]: { state: "busy", text: "" } }));
@@ -320,20 +468,47 @@ function SshPane() {
     setPrefs(await api.sshSetHostPrefs(alias, next));
     await test(alias);
   };
+  const saveCustom = async (h: CustomHost, isNew: boolean) => {
+    setCustom(await api.sshSaveCustomHost(h, isNew));
+    setHosts(await api.sshHosts());
+    setAdding(false);
+    if (isNew) setOpen(null);
+    await test(h.alias);
+  };
+  const removeCustom = async (alias: string) => {
+    const ok = await confirmAction(
+      t("호스트 삭제"),
+      t("MobyD에서 {alias} 호스트와 이 호스트의 MobyD 설정을 지웁니다. ~/.ssh/config와 known_hosts는 그대로 둡니다.", { alias }),
+      t("호스트 삭제"),
+      true,
+    );
+    if (!ok) return;
+    setCustom(await api.sshRemoveCustomHost(alias));
+    setHosts(await api.sshHosts());
+    setPrefs(await api.sshHostPrefs());
+    setOpen(null);
+  };
   return (
     <div className="prefs-pane">
       <div className="pane-head">
         <span>
-          {tj("{config}의 호스트", { config: <code>~/.ssh/config</code> })}{" "}
+          {t("SSH 호스트")}{" "}
           <Hint
-            text={t(
-              "키·에이전트·포트·점프 호스트 설정을 그대로 씁니다. 비밀번호 인증은 지원하지 않습니다. Windows 호스트는 Git for Windows만 있으면 됩니다.",
+            text={tj(
+              "{config}의 호스트와 MobyD에서 추가한 호스트입니다. config의 키·에이전트·포트·점프 호스트 설정을 그대로 씁니다. 비밀번호 인증은 지원하지 않습니다. Windows 호스트는 Git for Windows만 있으면 됩니다.",
+              { config: <code>~/.ssh/config</code> },
             )}
           />
         </span>
+        {!adding && (
+          <button className="btn sm" onClick={() => setAdding(true)}>
+            <Plus size={12} /> {t("호스트 추가")}
+          </button>
+        )}
       </div>
       <div className="account-list">
-        {hosts.length === 0 && <p className="muted">{t("~/.ssh/config에 Host 항목이 없습니다.")}</p>}
+        {adding && <CustomHostForm initial={null} peers={peers} onSave={(h) => saveCustom(h, true)} onCancel={() => setAdding(false)} />}
+        {hosts.length === 0 && !adding && <p className="muted">{t("등록된 호스트가 없습니다. 호스트 추가로 접속할 PC를 등록하세요.")}</p>}
         {hosts.map((h) => {
           const pr = probe[h.alias];
           const hp = prefs[h.alias] ?? DEFAULT_PREFS;
@@ -345,6 +520,7 @@ function SshPane() {
                 <Server size={18} />
                 <div className="flex1">
                   <strong>{h.alias}</strong>
+                  {h.custom && <span className="chip host" title={t("MobyD에서 추가한 호스트")}>MobyD</span>}
                   {hp.shell !== "auto" && <span className="chip host">{SHELL_OPTIONS.find((o) => o.id === hp.shell)?.label}</span>}
                   <div className="muted tiny mono">
                     {h.user ? `${h.user}@` : ""}
@@ -375,6 +551,12 @@ function SshPane() {
                 <button className="btn sm" onClick={() => test(h.alias)} disabled={pr?.state === "busy"}>
                   {pr?.state === "busy" ? <Loader2 size={12} className="spin" /> : null}{" "}{t("연결 확인")}</button>
               </div>
+              {open === h.alias && h.custom && (() => {
+                const c = custom.find((x) => x.alias === h.alias);
+                return c ? (
+                  <CustomHostForm key={JSON.stringify(c)} initial={c} peers={peers} onSave={(next) => saveCustom(next, false)} onRemove={() => removeCustom(h.alias)} />
+                ) : null;
+              })()}
               {open === h.alias && (
                 <HostSettings key={JSON.stringify(hp)} host={h} prefs={hp} peers={peers} onSave={(next) => savePrefs(h.alias, next)} />
               )}

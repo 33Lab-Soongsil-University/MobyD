@@ -22,6 +22,7 @@ pub(crate) fn build_state(dir: &Path) -> error::AppResult<AppState> {
     let settings_path = store::config_path(dir);
     let settings = store::Settings::load(&settings_path);
     git::remote::set_host_prefs(settings.ssh_hosts.clone());
+    git::remote::set_custom_hosts(settings.ssh_custom_hosts.clone());
     let http = reqwest::Client::builder()
         .user_agent(concat!("MobyD/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))
@@ -88,6 +89,9 @@ pub fn run() {
             commands::ssh_list_dir,
             commands::ssh_host_prefs,
             commands::ssh_set_host_prefs,
+            commands::ssh_custom_hosts,
+            commands::ssh_save_custom_host,
+            commands::ssh_remove_custom_host,
             commands::set_locale,
             commands::oauth_available,
             commands::oauth_device_start,
