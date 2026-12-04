@@ -172,8 +172,11 @@ pub fn shares_tokens(host: &str) -> bool {
 }
 
 /// Environment that carries credentials (`GIT_CONFIG_VALUE_*` holds auth headers).
+/// Environment variables holding a token for a credential helper.
+pub const CRED_SECRET_PREFIX: &str = "MOBYD_CRED_P_";
+
 fn carries_secrets<K: AsRef<str>>(keys: impl IntoIterator<Item = K>) -> bool {
-    keys.into_iter().any(|k| k.as_ref().starts_with("GIT_CONFIG_VALUE_"))
+    keys.into_iter().any(|k| k.as_ref().starts_with("GIT_CONFIG_VALUE_") || k.as_ref().starts_with(CRED_SECRET_PREFIX))
 }
 
 /// `export` lines for a script.

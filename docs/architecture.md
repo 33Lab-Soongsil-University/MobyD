@@ -41,6 +41,8 @@
 - 안정성: `BatchMode=yes`(프롬프트로 멈추지 않음), `ConnectTimeout=10`, `ServerAliveInterval=15`, ssh 자체 실패(255)는 읽기에 한해 한 번 재시도,
   프론트는 원격 탭을 시작 시 네트워크 없이 복원하고 실패하면 다시 시도 버튼을 보여주며 변경 감지 요청을 겹치지 않게 한다.
 - 원격에서 실행되는 네트워크 작업(fetch/pull/push/clone)은 그 PC의 자격 증명을 쓴다. 로컬 키체인 토큰은 원격으로 보내지 않는다.
+- Git LFS: 클론이 끝나면 HEAD의 `.gitattributes`에 `filter=lfs`가 있는지 본다(`ops::uses_lfs`). 있으면 그 저장소에만 `git lfs install --local`(필터·훅)을 하고 계정 헤더로 `git lfs pull`을 한다. 사용자의 전역 git 설정은 건드리지 않는다. Pull 성공 뒤에도 `git lfs pull`로 포인터로 남은 파일을 채운다. LFS 저장소에서는 토큰을 `http.extraHeader` 대신 환경 변수로 정의한 credential helper로 넘긴다(`commands::lfs_auth_env`, 토큰은 `MOBYD_CRED_P_*` 환경 변수에만). git-lfs는 extraHeader를 모든 요청에 붙여서, LFS 서버가 내려받기용으로 준 헤더와 겹치면 GitLab이 400으로 거절하기 때문이다. 클론 중에는 `GIT_LFS_SKIP_SMUDGE=1`로 git-lfs를 돌리지 않는다. LFS 저장소를 열면 그 env를 `runner::set_lfs_env`에 메모리로만 등록해, 체크아웃·리셋·병합처럼 git-lfs가 파일을 내려받을 수 있는 모든 git 명령에 붙이고, fetch·pull·push도 같은 방식을 쓴다(호출자가 `GIT_CONFIG_*`를 직접 넘기면 그쪽이 우선).
+- 클론이 `RPC failed`·`early EOF`로 도중에 끊기면(NAS 리버스 프록시처럼 응답 시간을 자르는 서버에서 큰 저장소) `ops::clone`이 나눠 받기로 다시 시도한다. `--filter=blob:none --no-checkout`으로 커밋·트리만 받고, 빠진 blob을 HEAD 것부터 `git fetch origin <oid>…` 묶음으로 받는다. 묶음 크기는 요청 시간에 맞춰 늘리고 줄이며, 끊긴 묶음은 반으로 나눠 다시 받는다. 다 받으면 체크아웃하고 partial clone 설정을 지워 일반 클론으로 남긴다(나중에 토큰 없이 lazy fetch가 일어나지 않게). 비교(2026-12-04, 설치본 정적 확인): Fork 2.70.2는 번들 git으로 `git clone --progress [--recurse-submodules]`만 실행하고, GitKraken 12.3은 사용자가 켜는 얕은 클론(depth·since)과 희소 체크아웃(+blobless 체크박스)을 제공하지만 둘 다 끊겼을 때 자동으로 나눠 받지는 않는다.
 
 ## Undo / Redo (`journal.rs`)
 

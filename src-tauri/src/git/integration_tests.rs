@@ -938,3 +938,56 @@ fn waiting_commands_share_a_connection_failure() {
     let _ = super::remote::run_ssh("fakedown-shared", "echo x", None).unwrap();
     assert_eq!(log_lines(&log).len(), 2, "a new command tries again");
 }
+
+#[test]
+fn clone_in_pieces_makes_an_ordinary_full_clone() {
+    let r = branchy();
+    commit(&r.path, "dir/deep.txt", "deep\n", "deep");
+    // what GitLab and GitHub allow: filters and fetching objects by id
+    git(&r.path, &["config", "uploadpack.allowFilter", "true"]);
+    git(&r.path, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let url = format!("file://{}", r.path.display());
+    let dest = r.path.parent().unwrap().join("pieces");
+
+    let msg = ops::clone_in_pieces(&url, &dest, &[]).unwrap();
+    assert!(msg.contains('5'), "five file contents (a, b, c, f, deep): {msg}");
+    assert_eq!(std::fs::read_to_string(dest.join("dir/deep.txt")).unwrap(), "deep\n");
+    assert_eq!(std::fs::read_to_string(dest.join("f.txt")).unwrap(), "f\n");
+    // every object of every commit is here, and it is no longer a partial clone
+    let missing = git(&dest, &["rev-list", "--objects", "--all", "--missing=print"]);
+    assert!(!missing.lines().any(|l| l.starts_with('?')), "{missing}");
+    assert!(git(&dest, &["config", "--list", "--local"]).lines().all(|l| !l.contains("promisor") && !l.contains("partialclone")));
+    assert!(git(&dest, &["status", "--porcelain"]).trim().is_empty());
+}
+
+#[test]
+fn recognizes_a_cut_off_transfer() {
+    assert!(ops::cut_off("error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: INTERNAL_ERROR (err 2)\nfatal: early EOF"));
+    assert!(ops::cut_off("error: RPC failed; curl 18 transfer closed with outstanding read data remaining"));
+    assert!(!ops::cut_off("fatal: Authentication failed for 'https://h/x.git/'"));
+    assert!(!ops::cut_off("fatal: repository 'https://h/x.git/' not found"));
+}
+
+#[test]
+fn clone_turns_on_lfs_and_downloads_its_files() {
+    if !runner::succeeds(Path::new("."), ["lfs", "version"]) {
+        eprintln!("git-lfs is not installed; skipping");
+        return;
+    }
+    let r = new_repo();
+    git(&r.path, &["lfs", "install", "--local"]);
+    git(&r.path, &["lfs", "track", "*.bin"]);
+    write(&r.path, "art/pic.bin", "not really a picture\n");
+    git(&r.path, &["add", ".gitattributes", "art/pic.bin"]);
+    git(&r.path, &["commit", "-q", "-m", "lfs"]);
+    let url = format!("file://{}", r.path.display());
+    let dest = r.path.parent().unwrap().join("with-lfs");
+
+    let msg = ops::clone(&url, &dest, &[], &[]).unwrap();
+    assert!(msg.contains("LFS"), "{msg}");
+    assert!(ops::uses_lfs(&dest));
+    assert_eq!(std::fs::read_to_string(dest.join("art/pic.bin")).unwrap(), "not really a picture\n");
+    // LFS is on for this repository only
+    assert!(git(&dest, &["config", "--local", "--get", "filter.lfs.process"]).contains("git-lfs"));
+    assert!(!ops::uses_lfs(&r.path.parent().unwrap().join("nowhere")));
+}

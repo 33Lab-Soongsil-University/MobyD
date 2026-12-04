@@ -146,10 +146,31 @@ pub async fn repo_open(state: State<'_, AppState>, path: String) -> AppResult<Re
 
 pub async fn repo_open_impl(state: &AppState, path: String) -> AppResult<RepoInfo> {
     let info = blocking(move || repo::open(&p(&path))).await?;
+    remember_lfs_env(state, &info.root).await;
     let mut s = state.settings.lock().unwrap();
     s.touch_recent(&info.root, &info.name);
     state.save(&s)?;
     Ok(info)
+}
+
+/// A repository that uses Git LFS may need the account's token for any git
+/// command that writes files (git-lfs downloads them then), not only for
+/// fetch, pull and push. See [`crate::git::runner::set_lfs_env`].
+async fn remember_lfs_env(state: &AppState, root: &str) {
+    if crate::git::remote::parse(&p(root)).is_some_and(|t| !crate::git::remote::shares_tokens(&t.host)) {
+        return;
+    }
+    let r = root.to_string();
+    if !blocking(move || Ok(ops::uses_lfs(&p(&r)))).await.unwrap_or(false) {
+        crate::git::runner::set_lfs_env(&p(root), vec![]);
+        return;
+    }
+    let r = root.to_string();
+    let urls = blocking(move || Ok(remote_urls(&r))).await.unwrap_or_default();
+    learn_accounts(state, &urls).await;
+    let env = lfs_auth_env(state, &urls);
+    // registered even without a token: it also marks the repository as LFS
+    crate::git::runner::set_lfs_env(&p(root), if env.is_empty() { vec![("MOBYD_LFS".into(), "1".into())] } else { env });
 }
 
 #[tauri::command]
@@ -165,13 +186,13 @@ pub async fn repo_clone(state: State<'_, AppState>, url: String, dest: String) -
 pub async fn repo_clone_impl(state: &AppState, url: String, dest: String) -> AppResult<String> {
     // An SSH host gets tokens only when the user turned that on for it;
     // otherwise git there uses the host's own credentials.
-    let env = if crate::git::remote::parse(&p(&dest)).is_some_and(|t| !crate::git::remote::shares_tokens(&t.host)) {
-        vec![]
+    let (env, lfs_env) = if crate::git::remote::parse(&p(&dest)).is_some_and(|t| !crate::git::remote::shares_tokens(&t.host)) {
+        (vec![], vec![])
     } else {
         learn_accounts(state, std::slice::from_ref(&url)).await;
-        auth_env(state, std::slice::from_ref(&url))
+        (auth_env(state, std::slice::from_ref(&url)), lfs_auth_env(state, std::slice::from_ref(&url)))
     };
-    blocking(move || ops::clone(&url, &p(&dest), &env)).await
+    blocking(move || ops::clone(&url, &p(&dest), &env, &lfs_env)).await
 }
 
 /// Which connected account reaches a repository, keyed by [`repo_key`]. An
@@ -251,9 +272,23 @@ async fn learn_accounts(state: &AppState, urls: &[String]) {
 /// a config file or on the command line. When remotes on one host need
 /// different accounts, each header is scoped to its remote's URL.
 pub fn auth_env(state: &AppState, urls: &[String]) -> Vec<(String, String)> {
+    auth_env_as(state, urls, false)
+}
+
+/// The same tokens for a repository that uses Git LFS, handed to git as a
+/// credential helper instead of a header. git-lfs adds `http.extraHeader` to
+/// every request, including file downloads that already carry the
+/// short-lived header the LFS server gave out; GitLab rejects such a request
+/// (two Authorization headers). With a helper, git and git-lfs ask for the
+/// token only when the server wants one. The token is in the environment only.
+pub fn lfs_auth_env(state: &AppState, urls: &[String]) -> Vec<(String, String)> {
+    auth_env_as(state, urls, true)
+}
+
+fn auth_env_as(state: &AppState, urls: &[String], helper: bool) -> Vec<(String, String)> {
     let settings = state.settings.lock().unwrap().clone();
-    // (scheme://host, remote url, header value)
-    let mut found: Vec<(String, String, String)> = Vec::new();
+    // (scheme://host, remote url, user, token)
+    let mut found: Vec<(String, String, String, String)> = Vec::new();
     for url in urls {
         let Some((scheme, rest)) = url.split_once("://") else { continue };
         if scheme != "https" && scheme != "http" {
@@ -275,25 +310,48 @@ pub fn auth_env(state: &AppState, urls: &[String]) -> Vec<(String, String)> {
             ForgeKind::Gitlab => "oauth2".to_string(),
             ForgeKind::Gitea => acc.username.clone().unwrap_or_else(|| "token".into()),
         };
-        let value = format!("Authorization: Basic {}", crate::git::remote::base64(format!("{user}:{token}").as_bytes()));
-        found.push((format!("{scheme}://{host}"), url.trim_end_matches('/').to_string(), value));
+        found.push((format!("{scheme}://{host}"), url.trim_end_matches('/').to_string(), user, token));
     }
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for (origin, url, value) in &found {
-        let same_everywhere = found.iter().filter(|(o, _, _)| o == origin).all(|(_, _, v)| v == value);
-        let key = if same_everywhere { format!("http.{origin}/.extraHeader") } else { format!("http.{url}.extraHeader") };
-        if !pairs.iter().any(|(k, _)| k == &key) {
-            pairs.push((key, value.clone()));
+    let mut extra: Vec<(String, String)> = Vec::new();
+    let mut scopes: Vec<String> = Vec::new();
+    for (origin, url, user, token) in &found {
+        let same_everywhere = found.iter().filter(|f| &f.0 == origin).all(|f| (&f.2, &f.3) == (user, token));
+        if !helper {
+            let value = format!("Authorization: Basic {}", crate::git::remote::base64(format!("{user}:{token}").as_bytes()));
+            let key = if same_everywhere { format!("http.{origin}/.extraHeader") } else { format!("http.{url}.extraHeader") };
+            if !pairs.iter().any(|(k, _)| k == &key) {
+                pairs.push((key, value));
+            }
+            continue;
         }
+        let scope = if same_everywhere { origin.clone() } else { url.clone() };
+        if scopes.contains(&scope) {
+            continue;
+        }
+        let i = scopes.len();
+        scopes.push(scope.clone());
+        if !same_everywhere {
+            pairs.push((format!("credential.{origin}.useHttpPath"), "true".into()));
+        }
+        // an empty value drops the user's own helpers for this scope only
+        pairs.push((format!("credential.{scope}.helper"), String::new()));
+        pairs.push((
+            format!("credential.{scope}.helper"),
+            format!("!f() {{ test \"$1\" = get && printf 'username=%s\\npassword=%s\\n' \"$MOBYD_CRED_U_{i}\" \"$MOBYD_CRED_P_{i}\"; }}; f"),
+        ));
+        extra.push((format!("MOBYD_CRED_U_{i}"), user.clone()));
+        extra.push((format!("{}{i}", crate::git::remote::CRED_SECRET_PREFIX), token.clone()));
+    }
+    if pairs.is_empty() {
+        return Vec::new();
     }
     let mut env = vec![("GIT_CONFIG_COUNT".to_string(), pairs.len().to_string())];
     for (i, (k, v)) in pairs.into_iter().enumerate() {
         env.push((format!("GIT_CONFIG_KEY_{i}"), k));
         env.push((format!("GIT_CONFIG_VALUE_{i}"), v));
     }
-    if env.len() == 1 {
-        env.clear();
-    }
+    env.extend(extra);
     env
 }
 
@@ -310,7 +368,12 @@ async fn repo_auth_env(state: &AppState, repo: &str) -> Vec<(String, String)> {
     let repo_owned = repo.to_string();
     let urls = blocking(move || Ok(remote_urls(&repo_owned))).await.unwrap_or_default();
     learn_accounts(state, &urls).await;
-    auth_env(state, &urls)
+    // git-lfs may run inside fetch, pull (smudge) and push (pre-push hook)
+    if crate::git::runner::is_lfs_repo(&p(repo)) {
+        lfs_auth_env(state, &urls)
+    } else {
+        auth_env(state, &urls)
+    }
 }
 
 #[tauri::command]

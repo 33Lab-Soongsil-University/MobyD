@@ -600,6 +600,34 @@ fn ssh_hosts_get_tokens_only_when_allowed() {
     assert!(!crate::git::remote::shares_tokens(host));
 }
 
+/// For Git LFS repositories the token goes to git as a credential helper,
+/// never as a header (git-lfs would add a header to downloads that carry
+/// their own), and git really gets it back from that helper.
+#[test]
+fn lfs_repositories_get_the_token_from_a_credential_helper() {
+    let sb = Sandbox::new();
+    let state = sb.state();
+    let url = "https://github.com/me/app.git".to_string();
+    let fallback = sb.dir.path().join("config").join("secrets.json");
+    std::fs::write(&fallback, r#"{"github:github.com:me":"tok-me"}"#).unwrap();
+    state.settings.lock().unwrap().accounts.push(forge::Account {
+        id: "github:github.com:me".into(),
+        kind: ForgeKind::Github,
+        base_url: "https://github.com".into(),
+        username: Some("me".into()),
+        avatar_url: None,
+        api_url: None,
+    });
+    let env = lfs_auth_env(&state, std::slice::from_ref(&url));
+    assert!(env.iter().all(|(k, v)| !v.contains("extraHeader") && !k.contains("extraHeader")), "{env:?}");
+    assert!(env.iter().all(|(k, v)| !k.starts_with("GIT_CONFIG_VALUE_") || !v.contains("tok-me")), "the token stays out of git config values");
+    let refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let args: Vec<std::ffi::OsString> = ["credential", "fill"].iter().map(Into::into).collect();
+    let out = runner::exec(sb.dir.path(), &args, &refs, Some(b"protocol=https\nhost=github.com\npath=me/app.git\n\n")).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("username=x-access-token") && text.contains("password=tok-me"), "{text}");
+}
+
 /// `MOBYD_LIVE_SSH_HOST=<alias> cargo test -- --ignored live_ssh_key_setup`:
 /// on a real SSH host, in a throwaway repository, MobyD makes the key, sends
 /// it to the (mock) service as a deploy key, switches the remote, and — since

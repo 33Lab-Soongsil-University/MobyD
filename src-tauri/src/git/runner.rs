@@ -91,8 +91,58 @@ fn to_strings(args: &[OsString]) -> Vec<String> {
     args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
 }
 
+/// Token headers for repositories that use Git LFS, keyed by the repository
+/// path MobyD opened. A checkout, reset, merge or stash there can make git-lfs
+/// download files, so every git command in such a repository carries the
+/// account's header (in the environment only, never in a config file).
+type EnvByRepo = std::sync::Mutex<std::collections::HashMap<String, Vec<(String, String)>>>;
+
+fn lfs_env() -> &'static EnvByRepo {
+    static M: OnceLock<EnvByRepo> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// Remember (or, with an empty `env`, forget) the headers git-lfs needs in `repo`.
+pub fn set_lfs_env(repo: &Path, env: Vec<(String, String)>) {
+    let key = repo.to_string_lossy().trim_end_matches('/').to_string();
+    let mut m = lfs_env().lock().unwrap();
+    if env.is_empty() {
+        m.remove(&key);
+    } else {
+        m.insert(key, env);
+    }
+}
+
+fn registered_lfs_env(repo: &Path) -> Option<Vec<(String, String)>> {
+    let m = lfs_env().lock().unwrap();
+    let path = repo.to_string_lossy();
+    let path = path.trim_end_matches('/');
+    // a command may run in a subfolder of the repository
+    m.iter().find(|(k, _)| path == k.as_str() || path.starts_with(&format!("{k}/"))).map(|(_, v)| v.clone())
+}
+
+/// Whether `repo` was registered as using Git LFS when it was opened.
+pub fn is_lfs_repo(repo: &Path) -> bool {
+    registered_lfs_env(repo).is_some()
+}
+
+/// `env` plus the repository's LFS headers, unless the caller already passes
+/// its own `GIT_CONFIG_*` (a network command with the same headers).
+fn with_lfs_env<'a>(repo: &Path, env: &[(&'a str, &'a str)], held: &'a mut Vec<(String, String)>) -> Vec<(&'a str, &'a str)> {
+    if !env.iter().any(|(k, _)| k.starts_with("GIT_CONFIG_")) {
+        if let Some(v) = registered_lfs_env(repo) {
+            *held = v;
+        }
+    }
+    let held: &'a Vec<(String, String)> = held;
+    held.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain(env.iter().copied()).collect()
+}
+
 /// Core: run git with extra environment and optional stdin, locally or remotely.
 pub fn exec(repo: &Path, args: &[OsString], env: &[(&str, &str)], stdin: Option<&[u8]>) -> AppResult<Output> {
+    let mut held = Vec::new();
+    let env = with_lfs_env(repo, env, &mut held);
+    let env = env.as_slice();
     if let Some(t) = remote::parse(repo) {
         return remote::exec_git(&t, &to_strings(args), env, stdin);
     }
@@ -130,6 +180,11 @@ pub fn explain(text: &str) -> String {
         Some(crate::tr!(
             "SSH 키 인증에 실패했습니다. ssh-agent에 키를 올리거나 ~/.ssh/config의 IdentityFile을 확인하세요.",
             "SSH key authentication failed. Add your key to ssh-agent or check IdentityFile in ~/.ssh/config."
+        ))
+    } else if super::ops::cut_off(text) {
+        Some(crate::tr!(
+            "서버나 그 앞의 프록시가 응답을 도중에 끊었습니다. 저장소가 크면 서버가 데이터를 준비하는 동안 프록시의 시간 제한이 먼저 끝날 수 있습니다. 잠시 뒤 다시 시도하거나, 서버 관리자에게 프록시 시간 제한을 늘려 달라고 요청하세요.",
+            "The server, or a proxy in front of it, cut the response off midway. With a large repository the proxy's time limit can run out while the server is still preparing the data. Try again later, or ask the server's administrator to raise the proxy's time limit."
         ))
     } else if text.contains("could not read Username") || text.contains("Authentication failed") {
         Some(crate::tr!(
@@ -438,6 +493,22 @@ fn batch_remote(t: &remote::SshTarget, items: &[Item]) -> AppResult<Vec<ItemOut>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lfs_headers_follow_the_repository_and_yield_to_the_caller() {
+        set_lfs_env(Path::new("/srv/pod/"), vec![("GIT_CONFIG_COUNT".into(), "1".into())]);
+        let mut held = Vec::new();
+        let env = with_lfs_env(Path::new("/srv/pod/sub"), &[("A", "1")], &mut held);
+        assert_eq!(env, vec![("GIT_CONFIG_COUNT", "1"), ("A", "1")]);
+        let mut held = Vec::new();
+        assert!(with_lfs_env(Path::new("/srv/pod2"), &[], &mut held).is_empty());
+        let mut held = Vec::new();
+        let own = [("GIT_CONFIG_COUNT", "2")];
+        assert_eq!(with_lfs_env(Path::new("/srv/pod"), &own, &mut held), vec![("GIT_CONFIG_COUNT", "2")]);
+        set_lfs_env(Path::new("/srv/pod"), vec![]);
+        let mut held = Vec::new();
+        assert!(with_lfs_env(Path::new("/srv/pod"), &[], &mut held).is_empty());
+    }
 
     #[test]
     fn batch_output_round_trips_binary_data() {
